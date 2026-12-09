@@ -15,14 +15,10 @@ tight flat-array BFS over a wall-padded byte grid.
 """
 
 import os
-import sys
 
-# '.' 'S' 'E' -> open bit 1, '#' -> wall bit 0 (one byte per cell in a row).
-_TAB = bytes.maketrans(b'.#SE', b'1011')
-# Same, plus the '\n' row separator -> 0 (a wall bit between rows).
+# '.' 'S' 'E' -> open bit 1, '#' -> wall bit 0, '\n' row separator -> 0
+# (a wall bit between rows, so shifts never leak across rows).
 _TAB2 = bytes.maketrans(b'.#SE\n', b'10110')
-# For the byte-grid fallback: '#' -> 1 (blocked), anything else -> 0.
-_VTAB = bytes([1 if i == 35 else 0 for i in range(256)])
 
 
 def solve_batch(data):
@@ -46,24 +42,23 @@ def solve_maze(rows, r, c):
     w = c + 1  # stride: one spare bit between rows
     # One big int for the whole grid: bit (r-1-row)*w + (c-1-col) is cell
     # (row, col); the spare bit at the end of each row is 0 (a wall).
-    grid = 0
-    sbit = ebit = 0
-    for row_i, row in enumerate(rows):
-        grid = (grid << w) | int(row.translate(_TAB), 2)
-        si = row.find(b'S')
-        if si >= 0:
-            sbit = 1 << ((r - 1 - row_i) * w + (c - 1 - si))
-        ei = row.find(b'E')
-        if ei >= 0:
-            ebit = 1 << ((r - 1 - row_i) * w + (c - 1 - ei))
+    # The whole grid is translated and parsed in one C-level pass.
+    blob = b'\n'.join(rows)
+    grid = int(blob.translate(_TAB2), 2)
+    si = blob.find(b'S')
+    ei = blob.find(b'E')
+    sr, sc = divmod(si, w)
+    er, ec = divmod(ei, w)
+    sbit = 1 << ((r - 1 - sr) * w + (c - 1 - sc))
+    ebit = 1 << ((r - 1 - er) * w + (c - 1 - ec))
     cur = sbit
     vis = sbit
     d = 0
-    while cur:
-        if cur & ebit:
-            return d
+    while True:
         nxt = ((cur << 1) | (cur >> 1) | (cur << w) | (cur >> w)) & grid
         nxt &= ~vis
+        if nxt & ebit:
+            return d + 1
         if not nxt:
             return -1
         vis |= nxt
@@ -75,15 +70,18 @@ def solve_maze(rows, r, c):
         elif d == 96:
             if vis.bit_count() <= 450:
                 return bfs_bytes(rows, r, c)
-    return -1
 
 
 def bfs_bytes(rows, r, c):
-    """Plain layer BFS over a wall-padded byte grid (corridor mazes)."""
+    """Plain layer BFS over a wall-padded byte grid (corridor mazes).
+
+    Visited cells are marked in place as '#' (35) in the single grid
+    array, so each neighbour needs one check; reaching 'E' is detected
+    once per level by looking at E's own cell.
+    """
     stride = c + 2
     wall = b'#' * stride
-    grid = wall + b''.join(b'#' + row + b'#' for row in rows) + wall
-    vis = bytearray(grid.translate(_VTAB))
+    g = bytearray(wall + b''.join(b'#' + row + b'#' for row in rows) + wall)
     s = e = 0
     for row_i, row in enumerate(rows):
         si = row.find(b'S')
@@ -92,7 +90,7 @@ def bfs_bytes(rows, r, c):
         ei = row.find(b'E')
         if ei >= 0:
             e = (row_i + 1) * stride + ei + 1
-    vis[s] = 1
+    g[s] = 35
     cur = [s]
     d = 0
     while cur:
@@ -101,29 +99,23 @@ def bfs_bytes(rows, r, c):
         d += 1
         for cell in cur:
             nb = cell - 1
-            if not vis[nb]:
-                if nb == e:
-                    return d
-                vis[nb] = 1
+            if g[nb] != 35:
+                g[nb] = 35
                 ap(nb)
             nb = cell + 1
-            if not vis[nb]:
-                if nb == e:
-                    return d
-                vis[nb] = 1
+            if g[nb] != 35:
+                g[nb] = 35
                 ap(nb)
             nb = cell - stride
-            if not vis[nb]:
-                if nb == e:
-                    return d
-                vis[nb] = 1
+            if g[nb] != 35:
+                g[nb] = 35
                 ap(nb)
             nb = cell + stride
-            if not vis[nb]:
-                if nb == e:
-                    return d
-                vis[nb] = 1
+            if g[nb] != 35:
+                g[nb] = 35
                 ap(nb)
+        if g[e] == 35:
+            return d
         cur = nxt
     return -1
 
